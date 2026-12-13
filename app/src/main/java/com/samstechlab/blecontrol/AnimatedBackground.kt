@@ -9,7 +9,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
@@ -19,8 +18,9 @@ import androidx.compose.ui.graphics.Color
 @Composable
 fun AnimatedBackground(modifier: Modifier = Modifier) {
     val infiniteTransition = rememberInfiniteTransition(label = "background")
-    
-    val t1 by infiniteTransition.animateFloat(
+
+    // Defer state reads to draw phase to avoid recomposing every frame
+    val t1 = infiniteTransition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
@@ -29,7 +29,7 @@ fun AnimatedBackground(modifier: Modifier = Modifier) {
         ),
         label = "t1"
     )
-    val t2 by infiniteTransition.animateFloat(
+    val t2 = infiniteTransition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
@@ -38,7 +38,7 @@ fun AnimatedBackground(modifier: Modifier = Modifier) {
         ),
         label = "t2"
     )
-    val t3 by infiniteTransition.animateFloat(
+    val t3 = infiniteTransition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
@@ -56,41 +56,50 @@ fun AnimatedBackground(modifier: Modifier = Modifier) {
     Spacer(
         modifier = modifier
             .drawWithCache {
+                val r1 = size.maxDimension * 0.8f
+                val r2 = size.maxDimension * 0.9f
+                val r3 = size.maxDimension * 0.7f
+                val brush1 = Brush.radialGradient(
+                    colors = listOf(primaryColor, Color.Transparent),
+                    center = Offset.Zero,
+                    radius = r1
+                )
+                val brush2 = Brush.radialGradient(
+                    colors = listOf(secondaryColor, Color.Transparent),
+                    center = Offset.Zero,
+                    radius = r2
+                )
+                val brush3 = Brush.radialGradient(
+                    colors = listOf(tertiaryColor, Color.Transparent),
+                    center = Offset.Zero,
+                    radius = r3
+                )
+
                 onDrawBehind {
+                    val v1 = t1.value
+                    val v2 = t2.value
+                    val v3 = t3.value
+
                     drawRect(color = surfaceColor)
 
                     // Blob 1
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(primaryColor, Color.Transparent),
-                            center = Offset(t1 * size.width, t2 * size.height),
-                            radius = size.maxDimension * 0.8f
-                        ),
-                        center = Offset(t1 * size.width, t2 * size.height),
-                        radius = size.maxDimension * 0.8f
-                    )
+                    drawContext.transform.translate(v1 * size.width, v2 * size.height)
+                    drawCircle(brush = brush1, center = Offset.Zero, radius = r1)
+                    drawContext.transform.translate(-v1 * size.width, -v2 * size.height)
 
                     // Blob 2
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(secondaryColor, Color.Transparent),
-                            center = Offset((1 - t2) * size.width, t3 * size.height),
-                            radius = size.maxDimension * 0.9f
-                        ),
-                        center = Offset((1 - t2) * size.width, t3 * size.height),
-                        radius = size.maxDimension * 0.9f
-                    )
+                    val x2 = (1 - v2) * size.width
+                    val y2 = v3 * size.height
+                    drawContext.transform.translate(x2, y2)
+                    drawCircle(brush = brush2, center = Offset.Zero, radius = r2)
+                    drawContext.transform.translate(-x2, -y2)
 
                     // Blob 3
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(tertiaryColor, Color.Transparent),
-                            center = Offset(t3 * size.width, (1 - t1) * size.height),
-                            radius = size.maxDimension * 0.7f
-                        ),
-                        center = Offset(t3 * size.width, (1 - t1) * size.height),
-                        radius = size.maxDimension * 0.7f
-                    )
+                    val x3 = v3 * size.width
+                    val y3 = (1 - v1) * size.height
+                    drawContext.transform.translate(x3, y3)
+                    drawCircle(brush = brush3, center = Offset.Zero, radius = r3)
+                    drawContext.transform.translate(-x3, -y3)
                 }
             }
     )

@@ -2,8 +2,10 @@ package com.samstechlab.blecontrol
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Bundle
+import androidx.core.content.edit
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -31,28 +33,40 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AirlineSeatReclineNormal
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Circle
+import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Sensors
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MotionScheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteDefaults
-import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffold
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
+import dev.chrisbanes.haze.HazeProgressive
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.HazeStyle
+import dev.chrisbanes.haze.HazeTint
+import dev.chrisbanes.haze.hazeEffect
+import dev.chrisbanes.haze.hazeSource
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -66,6 +80,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -73,6 +88,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun BLEControlTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
@@ -90,6 +106,7 @@ fun BLEControlTheme(
 
     MaterialTheme(
         colorScheme = colorScheme,
+        motionScheme = MotionScheme.expressive(),
         content = content
     )
 }
@@ -102,62 +119,19 @@ class MainActivity : ComponentActivity() {
             val car = remember { Car() }
             val bleController = remember { BleController(context) }
             car.bleController = bleController
+            DisposableEffect(bleController) {
+                onDispose {
+                    bleController.close()
+                }
+            }
 
             BLEControlTheme {
-                Box(modifier = Modifier.fillMaxSize()) {
-                    AnimatedBackground(modifier = Modifier.fillMaxSize())
-                    Surface(
-                        modifier = Modifier.fillMaxSize(),
-                        color = Color.Transparent
-                    ) {
-                        MainContent(car, bleController)
-                    }
-
-                    // Global Persistent Status Chip
-                    Box(
-                        Modifier
-                            .fillMaxSize()
-                            .padding(bottom = 100.dp), // Height above navigation bar
-                        contentAlignment = Alignment.BottomCenter
-                    ) {
-                        val isConnected = bleController.isConnected
-                        val isScanning = bleController.isScanning
-
-                        val statusText = when {
-                            isConnected -> "Connected"
-                            isScanning -> "Scanning..."
-                            else -> "Disconnected"
-                        }
-
-                        val statusColor = when {
-                            isConnected -> Color(0xFF4CAF50) // Green
-                            isScanning -> Color(0xFFFFC107) // Amber
-                            else -> MaterialTheme.colorScheme.error
-                        }
-
-                        AssistChip(
-                            label = { Text(statusText) },
-                            onClick = {
-                                if (!isConnected && !isScanning) {
-                                    bleController.targetDeviceName?.let { bleController.startScan(it) } ?: bleController.startScan()
-                                }
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    Icons.Filled.Circle,
-                                    contentDescription = null,
-                                    tint = statusColor,
-                                    modifier = Modifier.size(10.dp)
-                                )
-                            },
-                            shape = RoundedCornerShape(25.dp),
-                            border = null,
-                            colors = AssistChipDefaults.assistChipColors(
-                                containerColor = Color.Transparent
-                            ),
-                            modifier = Modifier.glassEffect(cornerRadius = 25.dp, alpha = 0.2f)
-                        )
-                    }
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = Color.Transparent,
+                    contentColor = MaterialTheme.colorScheme.onSurface
+                ) {
+                    MainContent(car, bleController)
                 }
             }
         }
@@ -167,12 +141,22 @@ class MainActivity : ComponentActivity() {
 sealed class Screen(val title: String, val icon: ImageVector) {
     object Main : Screen("Main", Icons.Default.Home)
     object Controls : Screen("Controls", Icons.Default.Build)
+    object Seats : Screen("Seats", Icons.Default.AirlineSeatReclineNormal)
+    object Dash : Screen("Dash", Icons.Default.Dashboard)
+    object Sniffer : Screen("Sniffer", Icons.Default.Sensors)
     object Settings : Screen("Settings", Icons.Default.Settings)
 }
 
 @Composable
 fun MainContent(car: Car, bleController: BleController) {
     val context = LocalContext.current
+    val prefs = remember(context) { context.getSharedPreferences("ble_prefs", Context.MODE_PRIVATE) }
+    var canSnifferEnabled by remember {
+        mutableStateOf(prefs.getBoolean("can_sniffer_enabled", false))
+    }
+    var dashMenuEnabled by remember {
+        mutableStateOf(prefs.getBoolean("dash_menu_enabled", false))
+    }
     var currentScreenTitle by rememberSaveable { mutableStateOf(Screen.Main.title) }
     
     // Single state to manage picker visibility
@@ -198,9 +182,11 @@ fun MainContent(car: Car, bleController: BleController) {
         hasPermissions = results.values.all { it }
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(hasPermissions) {
         if (!hasPermissions) {
             launcher.launch(permissions.toTypedArray())
+        } else {
+            bleController.triggerReconnectNow()
         }
     }
 
@@ -210,6 +196,8 @@ fun MainContent(car: Car, bleController: BleController) {
             onDeviceSelected = { deviceName ->
                 bleController.targetDeviceName = deviceName
                 showDevicePicker = false
+                bleController.stopScan()
+                bleController.triggerReconnectNow()
             },
             onDismiss = {
                 showDevicePicker = false
@@ -218,49 +206,164 @@ fun MainContent(car: Car, bleController: BleController) {
         )
     }
     
-    val items = listOf(Screen.Main, Screen.Controls, Screen.Settings)
+    val items = buildList {
+        add(Screen.Main)
+        add(Screen.Controls)
+        add(Screen.Seats)
+        if (dashMenuEnabled) add(Screen.Dash)
+        if (canSnifferEnabled) add(Screen.Sniffer)
+        add(Screen.Settings)
+    }
     val currentScreen = items.find { it.title == currentScreenTitle } ?: Screen.Main
 
-    NavigationSuiteScaffold(
-        navigationSuiteItems = {
-            items.forEach { screen ->
-                item(
-                    icon = { Icon(screen.icon, contentDescription = screen.title) },
-                    label = { Text(screen.title) },
-                    selected = currentScreen == screen,
-                    onClick = { currentScreenTitle = screen.title }
-                )
-            }
-        },
-        containerColor = Color.Transparent,
-        navigationSuiteColors = NavigationSuiteDefaults.colors(
-            navigationBarContainerColor = Color.Transparent,
-            navigationRailContainerColor = Color.Transparent
+    val view = LocalView.current
+    val keepScreenAwake = currentScreen == Screen.Main ||
+        currentScreen == Screen.Controls ||
+        currentScreen == Screen.Seats ||
+        currentScreen == Screen.Dash ||
+        currentScreen == Screen.Sniffer
+    DisposableEffect(view, keepScreenAwake) {
+        view.keepScreenOn = keepScreenAwake
+        onDispose {
+            view.keepScreenOn = false
+        }
+    }
+
+    val hazeState = remember { HazeState() }
+    val surfaceColor = MaterialTheme.colorScheme.surface
+    val hazeStyle = remember(surfaceColor) {
+        HazeStyle(
+            backgroundColor = surfaceColor,
+            tint = HazeTint(surfaceColor.copy(alpha = 0.35f)),
+            blurRadius = 20.dp
         )
-    ) {
-        AnimatedContent(
-            targetState = currentScreen,
-            transitionSpec = {
-                (slideInVertically { height -> height / 12 } + fadeIn(animationSpec = tween(600)))
-                    .togetherWith(fadeOut(animationSpec = tween(400)))
-            },
-            label = "screenTransition",
-            modifier = Modifier.fillMaxSize()
-        ) { screen ->
-            val blurRadius by transition.animateDp(
-                label = "blur",
-                transitionSpec = { tween(600) }
-            ) { state ->
-                if (state == EnterExitState.Visible) 0.dp else 16.dp
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        // Content layer blurred by the floating connection pill and bottom bar
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .hazeSource(state = hazeState)
+        ) {
+            AnimatedBackground(modifier = Modifier.fillMaxSize())
+
+            AnimatedContent(
+                targetState = currentScreen,
+                transitionSpec = {
+                    (slideInVertically { height -> height / 12 } + fadeIn(animationSpec = tween(600)))
+                        .togetherWith(fadeOut(animationSpec = tween(400)))
+                },
+                label = "screenTransition",
+                modifier = Modifier.fillMaxSize()
+            ) { screen ->
+                val blurRadius by transition.animateDp(
+                    label = "blur",
+                    transitionSpec = { tween(600) }
+                ) { state ->
+                    if (state == EnterExitState.Visible) 0.dp else 16.dp
+                }
+
+                Box(
+                    modifier = if (blurRadius > 0.dp) Modifier.blur(blurRadius).fillMaxSize() else Modifier.fillMaxSize()
+                ) {
+                    when (screen) {
+                        Screen.Main -> MainScreen(car)
+                        Screen.Controls -> ControlsScreen(car)
+                        Screen.Seats -> SeatsScreen(car)
+                        Screen.Dash -> DashScreen(car)
+                        Screen.Sniffer -> CanSnifferScreen(car)
+                        Screen.Settings -> SettingsScreen(
+                            car = car,
+                            onChangeDevice = { showDevicePicker = true },
+                            canSnifferEnabled = canSnifferEnabled,
+                            onCanSnifferEnabledChange = { enabled ->
+                                canSnifferEnabled = enabled
+                                prefs.edit { putBoolean("can_sniffer_enabled", enabled) }
+                                if (!enabled && car.sniffer.isActive()) {
+                                    car.sniffer.setFilter("OFF")
+                                }
+                            },
+                            dashMenuEnabled = dashMenuEnabled,
+                            onDashMenuEnabledChange = { enabled ->
+                                dashMenuEnabled = enabled
+                                prefs.edit { putBoolean("dash_menu_enabled", enabled) }
+                            }
+                        )
+                    }
+                }
+            }
+        }
+
+        // Floating Connection Pill + Blurred Bottom Navigation Bar
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .hazeEffect(state = hazeState, style = hazeStyle) {
+                    progressive = HazeProgressive.verticalGradient(
+                        startIntensity = 0f,
+                        endIntensity = 1f
+                    )
+                }
+                .padding(top = 36.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            val isConnected = bleController.isConnected
+            val isConnecting = bleController.isConnecting
+            val isScanning = bleController.isScanning
+
+            val statusText = when {
+                isConnected -> "Connected"
+                isConnecting -> "Connecting..."
+                isScanning -> "Scanning..."
+                else -> "Disconnected"
             }
 
-            Box(
-                modifier = if (blurRadius > 0.dp) Modifier.blur(blurRadius).fillMaxSize() else Modifier.fillMaxSize()
+            val statusColor = when {
+                isConnected -> Color(0xFF4CAF50) // Green
+                isConnecting || isScanning -> Color(0xFFFFC107) // Amber
+                else -> MaterialTheme.colorScheme.error
+            }
+
+            AssistChip(
+                label = { Text(statusText) },
+                onClick = {
+                    if (!isConnected && !isConnecting && !isScanning) {
+                        bleController.targetDeviceName?.let { bleController.startScan(it) } ?: bleController.startScan()
+                    }
+                },
+                leadingIcon = {
+                    Icon(
+                        Icons.Filled.Circle,
+                        contentDescription = null,
+                        tint = statusColor,
+                        modifier = Modifier.size(10.dp)
+                    )
+                },
+                shape = RoundedCornerShape(25.dp),
+                border = null,
+                colors = AssistChipDefaults.assistChipColors(
+                    containerColor = Color.Transparent
+                ),
+                modifier = Modifier
+                    .padding(bottom = 8.dp)
+                    .clip(RoundedCornerShape(25.dp))
+                    .hazeEffect(state = hazeState, style = hazeStyle)
+                    .glassEffect(cornerRadius = 25.dp, alpha = 0.2f)
+            )
+
+            NavigationBar(
+                modifier = Modifier.fillMaxWidth(),
+                containerColor = Color.Transparent
             ) {
-                when (screen) {
-                    Screen.Main -> MainScreen(car)
-                    Screen.Controls -> ControlsScreen(car)
-                    Screen.Settings -> SettingsScreen(car, onChangeDevice = { showDevicePicker = true })
+                items.forEach { screen ->
+                    NavigationBarItem(
+                        icon = { Icon(screen.icon, contentDescription = screen.title) },
+                        label = { Text(screen.title) },
+                        selected = currentScreen == screen,
+                        onClick = { currentScreenTitle = screen.title }
+                    )
                 }
             }
         }

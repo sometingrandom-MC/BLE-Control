@@ -34,7 +34,11 @@ import androidx.compose.ui.unit.dp
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-fun InverterTile(car: Car, modifier: Modifier = Modifier) {
+fun InverterTile(
+    car: Car,
+    modifier: Modifier = Modifier,
+    isEditMode: Boolean = false
+) {
     val powerState = car.inverter.getState()
     val automaticMode = car.inverter.getAutoMode()
 
@@ -53,6 +57,7 @@ fun InverterTile(car: Car, modifier: Modifier = Modifier) {
         subtitle = statusText + modeText,
         isActive = powerState,
         isAutoMode = automaticMode,
+        isEditMode = isEditMode,
         onClick = {
             car.inverter.setState(!powerState)
         },
@@ -93,7 +98,8 @@ fun InverterSwitchCard(car: Car, modifier: Modifier = Modifier) {
             .aiGlow(automaticMode, 24.dp),
         shape = RoundedCornerShape(24.dp),
         colors = CardDefaults.cardColors(
-            containerColor = Color.Transparent
+            containerColor = Color.Transparent,
+            contentColor = MaterialTheme.colorScheme.onSurface
         )
     ) {
         Box(modifier = Modifier.fillMaxWidth()) {

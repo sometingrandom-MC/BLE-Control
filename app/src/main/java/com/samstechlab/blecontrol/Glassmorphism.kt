@@ -10,6 +10,10 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PointMode
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlin.random.Random
@@ -21,59 +25,93 @@ fun Modifier.glassEffect(
     color: Color = Color.Unspecified
 ): Modifier {
     val finalColor = if (color == Color.Unspecified) MaterialTheme.colorScheme.surfaceVariant else color
-    
+
     return this
         .clip(RoundedCornerShape(cornerRadius))
-        .drawWithCache {
-            // Pre-calculate stable noise points
-            val noiseCount = (size.width * size.height / 100).toInt().coerceAtMost(1000)
-            val random = Random(42)
-            val noisePoints = List(noiseCount) {
-                Offset(random.nextFloat() * size.width, random.nextFloat() * size.height)
-            }
+        .glassEffectDrawOnly(
+            cornerRadiusProvider = { cornerRadius },
+            alpha = alpha,
+            finalColor = finalColor
+        )
+}
 
-            val specularBrush = Brush.linearGradient(
-                colors = listOf(
-                    Color.White.copy(alpha = 0.08f),
-                    Color.Transparent
-                ),
-                start = Offset(0f, 0f),
-                end = Offset(size.width, size.height)
-            )
+@Composable
+fun Modifier.glassEffect(
+    cornerRadius: () -> Dp,
+    alpha: Float = 0.05f,
+    color: Color = Color.Unspecified
+): Modifier {
+    val finalColor = if (color == Color.Unspecified) MaterialTheme.colorScheme.surfaceVariant else color
 
-            val borderBrush = Brush.linearGradient(
-                colors = listOf(
-                    Color.White.copy(alpha = 0.35f),
-                    Color.White.copy(alpha = 0.05f)
-                ),
-                start = Offset(0f, 0f),
-                end = Offset(1000f, 1000f)
-            )
-
-            val cornerRadiusPx = cornerRadius.toPx()
-
-            onDrawBehind {
-                // 1. Draw stable noise texture
-                noisePoints.forEach { point ->
-                    drawCircle(
-                        color = Color.White.copy(alpha = 0.05f),
-                        radius = 1f,
-                        center = point
-                    )
-                }
-
-                // 2. Surface specular highlight
-                drawRect(brush = specularBrush)
-
-                // 3. Base tint
-                drawRect(color = finalColor.copy(alpha = alpha))
-
-                // 4. Border (Moved into onDrawBehind to avoid extra Modifier.border pass)
-                drawRoundRect(
-                    brush = borderBrush,
-                    cornerRadius = CornerRadius(cornerRadiusPx),
-                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.dp.toPx())
-                )
-            }
+    return this
+        .graphicsLayer {
+            shape = RoundedCornerShape(cornerRadius())
+            clip = true
         }
+        .glassEffectDrawOnly(
+            cornerRadiusProvider = cornerRadius,
+            alpha = alpha,
+            finalColor = finalColor
+        )
+}
+
+private fun Modifier.glassEffectDrawOnly(
+    cornerRadiusProvider: () -> Dp,
+    alpha: Float,
+    finalColor: Color
+): Modifier = this.drawWithCache {
+    // Pre-calculate subtle noise points (square 1.5px pixels avoid expensive Vulkan circle tessellation)
+    val noiseCount = (size.width * size.height / 1200).toInt().coerceAtMost(80)
+    val random = Random(42)
+    val noisePoints = List(noiseCount) {
+        Offset(random.nextFloat() * size.width, random.nextFloat() * size.height)
+    }
+
+    val specularBrush = Brush.linearGradient(
+        colors = listOf(
+            Color.White.copy(alpha = 0.08f),
+            Color.Transparent
+        ),
+        start = Offset(0f, 0f),
+        end = Offset(size.width, size.height)
+    )
+
+    val borderBrush = Brush.linearGradient(
+        colors = listOf(
+            Color.White.copy(alpha = 0.35f),
+            Color.White.copy(alpha = 0.05f)
+        ),
+        start = Offset(0f, 0f),
+        end = Offset(size.width, size.height)
+    )
+
+    val borderStroke = Stroke(width = 1.dp.toPx())
+    val noiseColor = Color.White.copy(alpha = 0.05f)
+    val tintColor = finalColor.copy(alpha = alpha)
+
+    onDrawBehind {
+        val cornerRadiusPx = cornerRadiusProvider().toPx()
+
+        // 1. Base tint
+        drawRect(color = tintColor)
+
+        // 2. Surface specular highlight
+        drawRect(brush = specularBrush)
+
+        // 3. Subtle noise texture
+        drawPoints(
+            points = noisePoints,
+            pointMode = PointMode.Points,
+            color = noiseColor,
+            strokeWidth = 2f,
+            cap = StrokeCap.Butt
+        )
+
+        // 4. Border
+        drawRoundRect(
+            brush = borderBrush,
+            cornerRadius = CornerRadius(cornerRadiusPx),
+            style = borderStroke
+        )
+    }
 }
