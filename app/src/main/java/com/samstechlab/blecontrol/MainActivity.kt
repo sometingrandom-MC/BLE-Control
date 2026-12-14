@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.Circle
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SensorWindow
 import androidx.compose.material.icons.filled.Sensors
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AssistChip
@@ -142,6 +143,7 @@ sealed class Screen(val title: String, val icon: ImageVector) {
     object Main : Screen("Main", Icons.Default.Home)
     object Controls : Screen("Controls", Icons.Default.Build)
     object Seats : Screen("Seats", Icons.Default.AirlineSeatReclineNormal)
+    object Windows : Screen("Windows", Icons.Default.SensorWindow)
     object Dash : Screen("Dash", Icons.Default.Dashboard)
     object Sniffer : Screen("Sniffer", Icons.Default.Sensors)
     object Settings : Screen("Settings", Icons.Default.Settings)
@@ -210,6 +212,7 @@ fun MainContent(car: Car, bleController: BleController) {
         add(Screen.Main)
         add(Screen.Controls)
         add(Screen.Seats)
+        add(Screen.Windows)
         if (dashMenuEnabled) add(Screen.Dash)
         if (canSnifferEnabled) add(Screen.Sniffer)
         add(Screen.Settings)
@@ -220,6 +223,7 @@ fun MainContent(car: Car, bleController: BleController) {
     val keepScreenAwake = currentScreen == Screen.Main ||
         currentScreen == Screen.Controls ||
         currentScreen == Screen.Seats ||
+        currentScreen == Screen.Windows ||
         currentScreen == Screen.Dash ||
         currentScreen == Screen.Sniffer
     DisposableEffect(view, keepScreenAwake) {
@@ -271,6 +275,7 @@ fun MainContent(car: Car, bleController: BleController) {
                         Screen.Main -> MainScreen(car)
                         Screen.Controls -> ControlsScreen(car)
                         Screen.Seats -> SeatsScreen(car)
+                        Screen.Windows -> WindowsScreen(car)
                         Screen.Dash -> DashScreen(car)
                         Screen.Sniffer -> CanSnifferScreen(car)
                         Screen.Settings -> SettingsScreen(

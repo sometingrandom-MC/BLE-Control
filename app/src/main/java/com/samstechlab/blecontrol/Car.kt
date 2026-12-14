@@ -57,6 +57,21 @@ enum class SeatMoveDirection(val code: Byte, val label: String) {
     BACKWARD(2, "Backward")
 }
 
+enum class WindowId(val code: Byte, val label: String) {
+    DRIVER(0, "Driver"),
+    PASSENGER(1, "Passenger"),
+    REAR_A(2, "Rear A"),
+    REAR_B(3, "Rear B"),
+    ALL(4, "All Windows")
+}
+
+enum class WindowMoveDirection(val code: Byte, val label: String) {
+    STOP(0, "Stop"),
+    DOWN(1, "Down"),
+    UP(2, "Up"),
+    RESTORE(3, "Restore")
+}
+
 class Car : BleController.BleCallback {
 
     private val SERVICE_UUID = UUID.fromString("4fafc201-1fb5-459e-8fcc-c5c9c331914b")
@@ -82,13 +97,20 @@ class Car : BleController.BleCallback {
     private val CAN_AIRMATIC_UUID = UUID.fromString("75d79aa5-caa2-445f-842a-a2c3e4f45b85")
     private val CAN_COOLANT_TEMP_UUID = UUID.fromString("92fdb4dc-d4f5-44f4-8232-35739390345a")
     private val CAN_DASH_UUID = UUID.fromString("c188bfa9-4d8a-431d-aae0-73c18a5a10cf")
+    private val CAN_SPEED_UUID = UUID.fromString("4a003285-4515-4da8-8b9d-33e366381c3c")
+    private val CAN_GEAR_UUID = UUID.fromString("67931a5a-0b2f-4338-ae06-22f5f5893336")
+    private val CAN_WINDOW_POSITIONS_UUID = UUID.fromString("b6c9cced-27f6-42d4-9431-9412449fc8de")
+    private val CAN_WINDOW_MOVE_UUID = UUID.fromString("729cbc1b-0c13-4dbc-8bf8-7a87f893234a")
 
     val inverter = Inverter()
     val battery = Battery()
     val engine = Engine()
+    val speed = Speed()
+    val gear = Gear()
     val key = Key()
     val doors = Doors()
     val locks = Locks()
+    val windows = Windows()
     val sunshade = Sunshade()
     val rearHeadrests = RearHeadrests()
     val airmatic = Airmatic()
@@ -197,6 +219,58 @@ class Car : BleController.BleCallback {
         }
     }
 
+    inner class Speed {
+        private var _kmh by mutableFloatStateOf(0f)
+        private var _useMph by mutableStateOf(true)
+
+        fun getKmh(): Float = _kmh
+
+        fun getMph(): Float = _kmh * 0.621371f
+
+        fun isUsingMph(): Boolean = _useMph
+
+        fun toggleUnit() {
+            _useMph = !_useMph
+        }
+
+        fun isMoving(): Boolean = _kmh > 0.5f
+
+        fun getDisplayText(): String = if (_useMph) {
+            "%.0f mph".format(getMph())
+        } else {
+            "%.0f km/h".format(_kmh)
+        }
+
+        internal fun updateFromBle(kmh: Float) {
+            if (kmh.isFinite()) {
+                _kmh = kmh
+            }
+        }
+    }
+
+    inner class Gear {
+        private var _code by mutableStateOf('?')
+
+        fun getCode(): Char = _code
+
+        fun isKnown(): Boolean = _code != '?'
+
+        fun isInDriveOrReverse(): Boolean = _code == 'D' || _code == 'R'
+
+        fun getLabel(): String = when (_code) {
+            'P' -> "Park"
+            'R' -> "Reverse"
+            'N' -> "Neutral"
+            'D' -> "Drive"
+            else -> "Unknown"
+        }
+
+        internal fun updateFromBle(rawByte: Byte) {
+            val ch = (rawByte.toInt() and 0xFF).toChar().uppercaseChar()
+            _code = if (ch == 'P' || ch == 'R' || ch == 'N' || ch == 'D') ch else '?'
+        }
+    }
+
     inner class Key {
         private var _position by mutableStateOf(KeyPosition.OFF)
         private var _inserted by mutableStateOf(false)
@@ -276,11 +350,13 @@ class Car : BleController.BleCallback {
         internal fun updateCommandStatusFromBle(status: String) {
             val trimmed = status.trim()
             if (trimmed.isEmpty()) return
-            val isLockProgress = trimmed.startsWith("LOCKING", ignoreCase = true) ||
+            val isExplicitLockProgress = trimmed.startsWith("LOCKING", ignoreCase = true) ||
                 trimmed.startsWith("UNLOCKING", ignoreCase = true)
-            if (isLockProgress || _isBusy) {
+            val isSharedProgress = trimmed.startsWith("QUEUED", ignoreCase = true) ||
+                trimmed.startsWith("WAKING", ignoreCase = true)
+            if (isExplicitLockProgress || _isBusy) {
                 _lastCommandStatus = trimmed
-                _isBusy = isLockProgress
+                _isBusy = isExplicitLockProgress || isSharedProgress
             }
         }
 
@@ -288,23 +364,28 @@ class Car : BleController.BleCallback {
             _isBusy = false
         }
 
-        fun lock() = sendLockCommand(1)
+        /** Lock the car and arm the alarm (key lock; wakes bus if off). */
+        fun lock() = sendLockCommand(12, "Locking & arming...")
 
-        fun unlock() = sendLockCommand(2)
+        /** Smart unlock: disarms alarm & flashes if armed, quiet interior unlock otherwise. */
+        fun unlock() = sendLockCommand(13, "Unlocking...")
+
+        /** Quiet interior lock without arming the alarm. */
+        fun lockInterior() = sendLockCommand(1, "Locking (interior)...")
 
         fun toggle() {
             if (anyUnlocked()) lock() else unlock()
         }
 
-        private fun sendLockCommand(command: Byte) {
+        private fun sendLockCommand(command: Byte, pendingLabel: String) {
             if (_isBusy) return
             val controller = bleController
             if (controller == null || !controller.isConnected) {
-                _lastCommandStatus = "Not connected"
+                _lastCommandStatus = "ERR Not connected"
                 return
             }
             _isBusy = true
-            _lastCommandStatus = if (command == 1.toByte()) "Locking..." else "Unlocking..."
+            _lastCommandStatus = pendingLabel
             controller.writeCharacteristic(
                 SERVICE_UUID,
                 CAN_LOCK_CONTROL_UUID,
@@ -698,6 +779,162 @@ class Car : BleController.BleCallback {
         }
     }
 
+    inner class Windows {
+        private val repeatIntervalMs = 100L
+        private val handler = Handler(Looper.getMainLooper())
+
+        // 0..100 = % open (0 = closed, 100 = fully down), 0xFF = no data yet
+        private var _driverPos by mutableIntStateOf(0xFF)
+        private var _passengerPos by mutableIntStateOf(0xFF)
+        private var _rearAPos by mutableIntStateOf(0xFF)
+        private var _rearBPos by mutableIntStateOf(0xFF)
+
+        private var _activeWindow by mutableStateOf<WindowId?>(null)
+        private var _activeDirection by mutableStateOf(WindowMoveDirection.STOP)
+        private var _lastStatus by mutableStateOf<String?>(null)
+        private var _awaitingStatus by mutableStateOf(false)
+
+        fun getPosition(window: WindowId): Int? = when (window) {
+            WindowId.DRIVER -> _driverPos.takeIf { it in 0..100 }
+            WindowId.PASSENGER -> _passengerPos.takeIf { it in 0..100 }
+            WindowId.REAR_A -> _rearAPos.takeIf { it in 0..100 }
+            WindowId.REAR_B -> _rearBPos.takeIf { it in 0..100 }
+            WindowId.ALL -> {
+                val known = listOf(_driverPos, _passengerPos, _rearAPos, _rearBPos)
+                    .filter { it in 0..100 }
+                if (known.isEmpty()) null else known.average().toInt()
+            }
+        }
+
+        fun getPositionText(window: WindowId): String {
+            val pos = getPosition(window) ?: return "No data"
+            return when (pos) {
+                0 -> "Closed"
+                100 -> "Fully open"
+                else -> "$pos% open"
+            }
+        }
+
+        fun getActiveWindow(): WindowId? = _activeWindow
+
+        fun getActiveDirection(): WindowMoveDirection = _activeDirection
+
+        fun getLastStatus(): String? = _lastStatus
+
+        fun isMoving(window: WindowId, direction: WindowMoveDirection): Boolean =
+            (_activeWindow == window || (_activeWindow == WindowId.ALL && window != WindowId.ALL)) &&
+                _activeDirection == direction
+
+        fun isDirectlyHeld(window: WindowId, direction: WindowMoveDirection): Boolean =
+            _activeWindow == window && _activeDirection == direction
+
+        internal fun updatePositionsFromBle(driver: Int, passenger: Int, rearA: Int, rearB: Int) {
+            // Keep the last known value when a byte is 0xFF (no data yet / bus asleep)
+            if (driver in 0..100) _driverPos = driver
+            if (passenger in 0..100) _passengerPos = passenger
+            if (rearA in 0..100) _rearAPos = rearA
+            if (rearB in 0..100) _rearBPos = rearB
+        }
+
+        private val repeatRunnable = object : Runnable {
+            override fun run() {
+                val window = _activeWindow ?: return
+                val direction = _activeDirection
+                if (direction == WindowMoveDirection.STOP) return
+
+                val controller = bleController
+                if (controller == null || !controller.isConnected) {
+                    onDisconnected()
+                    return
+                }
+
+                controller.writeCharacteristicNoResponse(
+                    SERVICE_UUID,
+                    CAN_WINDOW_MOVE_UUID,
+                    byteArrayOf(window.code, direction.code)
+                )
+                handler.postDelayed(this, repeatIntervalMs)
+            }
+        }
+
+        fun startMove(window: WindowId, direction: WindowMoveDirection) {
+            if (direction == WindowMoveDirection.STOP) {
+                stopMove(window)
+                return
+            }
+
+            val controller = bleController
+            if (controller == null || !controller.isConnected) {
+                _lastStatus = "ERR Not connected"
+                return
+            }
+
+            handler.removeCallbacks(repeatRunnable)
+
+            val previousWindow = _activeWindow
+            if (previousWindow != null && previousWindow != window) {
+                controller.writeCharacteristicNoResponse(
+                    SERVICE_UUID,
+                    CAN_WINDOW_MOVE_UUID,
+                    byteArrayOf(previousWindow.code, WindowMoveDirection.STOP.code)
+                )
+            }
+
+            _activeWindow = window
+            _activeDirection = direction
+            _awaitingStatus = true
+
+            controller.writeCharacteristicNoResponse(
+                SERVICE_UUID,
+                CAN_WINDOW_MOVE_UUID,
+                byteArrayOf(window.code, direction.code)
+            )
+            handler.postDelayed(repeatRunnable, repeatIntervalMs)
+        }
+
+        fun stopMove(window: WindowId? = null) {
+            val targetWindow = when {
+                window == null -> _activeWindow
+                _activeWindow == window -> window
+                else -> null
+            } ?: return
+
+            handler.removeCallbacks(repeatRunnable)
+            _activeWindow = null
+            _activeDirection = WindowMoveDirection.STOP
+
+            val controller = bleController
+            if (controller != null && controller.isConnected) {
+                controller.writeCharacteristicNoResponse(
+                    SERVICE_UUID,
+                    CAN_WINDOW_MOVE_UUID,
+                    byteArrayOf(targetWindow.code, WindowMoveDirection.STOP.code)
+                )
+            }
+        }
+
+        internal fun updateStatusFromBle(status: String) {
+            val trimmed = status.trim()
+            if (trimmed.isEmpty()) return
+            val isWindowLifecycle = trimmed.startsWith("WAKING", ignoreCase = true)
+            if (_activeWindow != null || _awaitingStatus || isWindowLifecycle) {
+                _lastStatus = trimmed
+                if (trimmed.startsWith("DONE", ignoreCase = true) ||
+                    trimmed.startsWith("ERR", ignoreCase = true)
+                ) {
+                    _awaitingStatus = false
+                }
+            }
+        }
+
+        internal fun onDisconnected() {
+            handler.removeCallbacks(repeatRunnable)
+            _activeWindow = null
+            _activeDirection = WindowMoveDirection.STOP
+            _awaitingStatus = false
+        }
+    }
+
     inner class CanSniffer {
         private val maxFrames = 100_000
         private var _filter by mutableStateOf("OFF")
@@ -913,6 +1150,7 @@ class Car : BleController.BleCallback {
                 Log.d("Car", "CAN send status: $text")
                 seatHeat.updateSendStatusFromBle(text)
                 seatMove.updateStatusFromBle(text)
+                windows.updateStatusFromBle(text)
                 locks.updateCommandStatusFromBle(text)
                 handleVehicleCommandStatus(text)
             }
@@ -948,6 +1186,30 @@ class Car : BleController.BleCallback {
                 Log.d("Car", "Dash status: $text")
                 dash.updateStatusFromBle(text)
             }
+            CAN_SPEED_UUID -> {
+                // 4-byte float, little-endian, km/h (reversing reads positive too)
+                if (value.size >= 4) {
+                    val kmh = ByteBuffer.wrap(value).order(ByteOrder.LITTLE_ENDIAN).float
+                    speed.updateFromBle(kmh)
+                }
+            }
+            CAN_GEAR_UUID -> {
+                // 1 byte ASCII letter: P, R, N, D, or ? if unknown
+                if (value.isNotEmpty()) {
+                    gear.updateFromBle(value[0])
+                }
+            }
+            CAN_WINDOW_POSITIONS_UUID -> {
+                // 4 bytes [driver, passenger, rear A, rear B], each 0..100 = % open, 0xFF = no data yet
+                if (value.size >= 4) {
+                    windows.updatePositionsFromBle(
+                        driver = value[0].toInt() and 0xFF,
+                        passenger = value[1].toInt() and 0xFF,
+                        rearA = value[2].toInt() and 0xFF,
+                        rearB = value[3].toInt() and 0xFF
+                    )
+                }
+            }
             CAN_SNIFF_FILTER_UUID -> {
                 val text = value.toString(Charsets.UTF_8)
                 sniffer.updateFilterFromBle(text)
@@ -965,6 +1227,7 @@ class Car : BleController.BleCallback {
             sniffer.onDisconnected()
             seatHeat.onDisconnected()
             seatMove.onDisconnected()
+            windows.onDisconnected()
             locks.onDisconnected()
             dash.onDisconnected()
             resetVehicleCommands()
@@ -997,6 +1260,9 @@ class Car : BleController.BleCallback {
             CAN_AIRMATIC_UUID,
             CAN_COOLANT_TEMP_UUID,
             CAN_DASH_UUID,
+            CAN_SPEED_UUID,
+            CAN_GEAR_UUID,
+            CAN_WINDOW_POSITIONS_UUID,
             CAN_SNIFF_FRAMES_UUID
         )
         notifyCharacteristics.forEach { uuid ->
